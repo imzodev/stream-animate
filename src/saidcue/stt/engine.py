@@ -52,7 +52,12 @@ class STTEngine:
         on_status: Optional[Callable[[str], None]] = None,
         hotkey: Optional[str] = None,
         command_handler: Optional[Callable[[str, bool], bool]] = None,
+        speech_detection: str = "silero",
     ) -> None:
+        """``speech_detection``: ``"silero"`` (a small neural network that
+        tells speech from noise, falling back to loudness if it can't
+        load) or ``"energy"`` (loudness only)."""
+
         self._config = config
         # Voice commands: called with (text, typing_active) before a phrase
         # is typed; returning True means "this was a command, don't type it".
@@ -63,11 +68,17 @@ class STTEngine:
             chunk_seconds=_CAPTURE_BLOCK_SECONDS,
             device=config.device,
         )
+        vad = None
+        if speech_detection == "silero":
+            from .vad import load_silero
+
+            vad = load_silero(self._audio.sample_rate)
         self._segmenter = UtteranceSegmenter(
             self._audio.sample_rate,
             silence_threshold=config.silence_rms_threshold,
             end_silence_ms=config.end_silence_ms,
             max_utterance_seconds=config.max_utterance_seconds,
+            vad=vad,
         )
         self._transcriber = transcriber or WhisperTranscriber(model_name=config.model)
         self._typer = typer or TextTyper(
@@ -109,6 +120,12 @@ class STTEngine:
         # assignments are atomic in CPython, so no lock is needed).
         self._input_level = 0.0
         self._transcribing = False
+        # Voice commands: ``hint_provider(commands_only)`` returns text to
+        # prime Whisper with (the command words). ``_current`` is the
+        # utterance being handled, so the command handler can ask for a
+        # second listen (``redecode``) on the same thread.
+        self._hint_provider: Optional[Callable[[bool], Optional[str]]] = None
+        self._current: Optional[tuple] = None  # (audio, language, hint)
 
     @property
     def config(self) -> STTConfig:
@@ -124,6 +141,47 @@ class STTEngine:
         self, handler: Optional[Callable[[str, bool], bool]]
     ) -> None:
         self._command_handler = handler
+
+    def set_hint_provider(
+        self, provider: Optional[Callable[[bool], Optional[str]]]
+    ) -> None:
+        """``provider(commands_only)`` → text to prime Whisper with, or None."""
+
+        self._hint_provider = provider
+
+    def _hint(self, commands_only: bool) -> Optional[str]:
+        if self._hint_provider is None:
+            return None
+        try:
+            return self._hint_provider(commands_only)
+        except Exception:  # noqa: BLE001 - a hint is never essential
+            _LOGGER.exception("Whisper hint provider raised")
+            return None
+
+    def redecode(self) -> Optional[str]:
+        """Transcribe the utterance being handled again, as a command.
+
+        English, primed with the command words. Called by the command
+        handler (on this engine's thread) when the first transcription
+        didn't match a command. Returns ``None`` when there is nothing to
+        redo or the second pass would be identical to the first.
+        """
+
+        current = self._current
+        if current is None:
+            return None
+        audio, language, hint = current
+        new_hint = self._hint(True)
+        if language == "en" and new_hint == hint:
+            return None
+        t0 = time.time()
+        try:
+            text = self._transcriber.transcribe(audio, language="en", hint=new_hint)
+        except Exception:  # noqa: BLE001 - keep the first result
+            _LOGGER.exception("Second transcription failed")
+            return None
+        _LOGGER.info("STT second listen in %.2fs: %r", time.time() - t0, text)
+        return text or None
 
     @property
     def input_level(self) -> float:
@@ -318,7 +376,7 @@ class STTEngine:
         with self._lock:
             self._mic_open = True
         _LOGGER.info(
-            "STT engine loop running (mic=%s, sample_rate=%d, block=%.2fs, silence_threshold=%.4f, end_silence=%dms, max_utterance=%.1fs)",
+            "STT engine loop running (mic=%s, sample_rate=%d, block=%.2fs, speech=%s, silence_threshold=%.4f, end_silence=%dms, max_utterance=%.1fs)",
             (
                 self._audio.device
                 if hasattr(self._audio, "device")
@@ -326,6 +384,7 @@ class STTEngine:
             ),
             self._audio.sample_rate,
             self._audio.chunk_seconds,
+            self._segmenter.detector,
             self._config.silence_rms_threshold,
             self._config.end_silence_ms,
             self._config.max_utterance_seconds,
@@ -449,8 +508,18 @@ class STTEngine:
             )
         t0 = time.time()
         self._transcribing = True
+        # With typing off, speech is only there for commands: prime Whisper
+        # with the command words. While dictating, leave it alone.
+        hint = self._hint(not type_into_window) if self._command_handler else None
         try:
-            text = self._transcriber.transcribe(chunk, language=self._config.language)
+            if hint:
+                text = self._transcriber.transcribe(
+                    chunk, language=self._config.language, hint=hint
+                )
+            else:
+                text = self._transcriber.transcribe(
+                    chunk, language=self._config.language
+                )
         except Exception as exc:  # pragma: no cover - model path
             self._last_error = f"transcribe: {exc}"
             _LOGGER.exception("Whisper transcription failed: %s", exc)
@@ -476,20 +545,29 @@ class STTEngine:
             self._config.model,
         )
         if self._command_handler is not None:
+            self._current = (chunk, self._config.language, hint)
             try:
                 consumed = self._command_handler(text, type_into_window)
             except Exception:  # noqa: BLE001 - a command bug must not stop STT
                 _LOGGER.exception("Voice command handler raised for %r", text)
                 consumed = False
+            finally:
+                self._current = None
             if consumed:
                 # A command: neither typed nor scanned for voice triggers.
                 return "command"
         typed = ""
         if type_into_window:
             try:
-                typed = self._typer.type_text(
-                    text, append_space=self._config.append_space
-                )
+                # Dictation: spoken symbols ("símbolo diagonal") become
+                # symbols. Typers without it (tests) type the text as is.
+                type_spoken = getattr(self._typer, "type_spoken", None)
+                if type_spoken is not None:
+                    typed = type_spoken(text, append_space=self._config.append_space)
+                else:
+                    typed = self._typer.type_text(
+                        text, append_space=self._config.append_space
+                    )
             except Exception as exc:
                 self._last_error = f"typer: {exc}"
                 _LOGGER.exception("STT typer failed: %s", exc)

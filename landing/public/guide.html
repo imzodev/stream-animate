@@ -384,7 +384,10 @@ footer { margin-top: 12px; background: var(--block); color: var(--block-fg); bor
       <ul class="talk">
         <li><span class="say">computer, dictate in notepad</span><span>Brings Notepad to the front and starts typing what you say.</span></li>
         <li><span class="say">computer, start dictation</span><span>Types into whatever window is in front. <span class="say">stop dictation</span> ends it.</span></li>
+        <li><span class="say">computer, start dictation hello how are you</span><span>Keep talking after the command, no pause needed: dictation turns on and &ldquo;hello how are you&rdquo; is typed.</span></li>
+        <li><span class="say">computer, type see you at five</span><span>Types just that sentence and leaves dictation off. <span class="say">escribe &hellip;</span> works too.</span></li>
       </ul>
+      <p><b>Symbols:</b> say <span class="say">símbolo</span> (or <span class="say">signo</span>, <span class="say">symbol</span>) and the symbol's name, anywhere in a sentence: <span class="say">cien símbolo por ciento</span> types &ldquo;cien%&rdquo;, <span class="say">ruta símbolo diagonal usuarios</span> types &ldquo;ruta/usuarios&rdquo;, <span class="say">signo de pesos 50</span> types &ldquo;$50&rdquo;. Names work in Spanish and English: diagonal / slash, guion / hyphen, guion bajo / underscore, por ciento / percent, pesos / dollar, arroba / at, numeral / hash, punto / dot, coma, dos puntos, punto y coma, más / plus, igual / equals, asterisco, abre / cierra paréntesis, comillas, and more. Without the prefix the words stay words, so &ldquo;dos más dos&rdquo; is typed as said.</p>
       <p>With <b>Dictation editing</b> turned on, a few phrases work while you dictate <b>without the wake word</b>, but only when the whole phrase is the command, so a sentence that contains them is still typed: <span class="say">new line</span>, <span class="say">new paragraph</span>, <span class="say">scratch that</span> (erases the last phrase), <span class="say">delete word</span>, <span class="say">select all</span>, <span class="say">press enter</span> and <span class="say">stop typing</span>.</p>
     </section>
 
@@ -693,11 +696,12 @@ footer { margin-top: 12px; background: var(--block); color: var(--block-fg); bor
         </tbody></table>
       </div>
       <div class="ref-group" data-group="Dictation">
-        <h3>Dictation <small>3</small></h3>
+        <h3>Dictation <small>4</small></h3>
         <table class="cmds"><thead><tr><th>Say</th><th>What happens</th></tr></thead><tbody>
           <tr data-id="dictate_in"><td>dictate in <var>name</var><span class="alt">type in <var>name</var>, write in <var>name</var></span></td><td>Focus a window and start dictating into it</td></tr>
-          <tr data-id="start_dictation"><td>start dictation<span class="alt">start typing, dictate here</span></td><td>Start dictating into the focused window</td></tr>
-          <tr data-id="stop_dictation"><td>stop dictation<span class="alt">stop typing</span></td><td>Stop dictating</td></tr>
+          <tr data-id="start_dictation"><td>start dictation<span class="alt">start typing, dictate here, dictation on, dictado, start dictation <var>text</var>, start typing <var>text</var>, dictation on <var>text</var>, dictate here <var>text</var></span></td><td>Start dictating into the focused window (keep talking: what follows is typed)</td></tr>
+          <tr data-id="stop_dictation"><td>stop dictation<span class="alt">stop typing, dictation off</span></td><td>Stop dictating</td></tr>
+          <tr data-id="type_text"><td>type <var>text</var><span class="alt">write <var>text</var>, escribe <var>text</var>, escribir <var>text</var></span></td><td>Type one sentence without turning dictation on</td></tr>
         </tbody></table>
       </div>
       <div class="ref-group" data-group="Editing">
@@ -713,7 +717,7 @@ footer { margin-top: 12px; background: var(--block); color: var(--block-fg); bor
         </tbody></table>
       </div>
       <div class="ref-group" data-group="Media">
-        <h3>Media <small>10</small></h3>
+        <h3>Media <small>11</small></h3>
         <table class="cmds"><thead><tr><th>Say</th><th>What happens</th></tr></thead><tbody>
           <tr data-id="play_pause"><td>pause<span class="alt">play, resume, pause music, play music</span></td><td>Play / pause</td></tr>
           <tr data-id="next_track"><td>next song<span class="alt">next track, skip song, skip</span></td><td>Next track</td></tr>
@@ -723,6 +727,7 @@ footer { margin-top: 12px; background: var(--block); color: var(--block-fg); bor
           <tr data-id="volume_up_more"><td>volume up more<span class="alt">volume up a lot, much louder</span></td><td>Volume up 30%</td></tr>
           <tr data-id="volume_down_more"><td>volume down more<span class="alt">volume down a lot, much quieter</span></td><td>Volume down 30%</td></tr>
           <tr data-id="set_volume"><td>set volume to <var>number</var><span class="alt">set the volume to <var>number</var>, volume to <var>number</var>, volume at <var>number</var>, set volume <var>number</var></span></td><td>Set the volume to an exact level (0-100)</td></tr>
+          <tr data-id="volume_level"><td>volume <var>number</var></td><td>Set the volume to a number (0-100)</td></tr>
           <tr data-id="mute"><td>mute<span class="alt">volume off, sound off, turn off the volume, turn the volume off, turn off the sound, turn the sound off, silence</span></td><td>Mute the sound</td></tr>
           <tr data-id="unmute"><td>unmute<span class="alt">volume on, sound on, turn on the volume, turn the volume on, turn on the sound, turn the sound on</span></td><td>Unmute the sound</td></tr>
         </tbody></table>
@@ -783,7 +788,10 @@ footer { margin-top: 12px; background: var(--block); color: var(--block-fg); bor
       <h2>Limits and fixes</h2>
       <div class="faq-list">
         <h3>A command doesn't do anything</h3>
-        <p>Check that the phrase starts with the wake word; the pill shows what it heard. If your speech engine often mishears the wake word, try a two-word one like &ldquo;hey computer&rdquo;. If the pill shows a cross, its message says why, for example &ldquo;Nothing called &lsquo;subscribe&rsquo; here&rdquo;.</p>
+        <p>Open Settings &rarr; Voice Commands &rarr; <b>Recent commands</b>. It lists what Saidcue heard after the wake word and what it did, so you can see whether &ldquo;next tab&rdquo; came out as &ldquo;next tap&rdquo;. If the pill shows a cross, its message says why, for example &ldquo;Nothing called &lsquo;subscribe&rsquo; here&rdquo;.</p>
+        <p>Saidcue already forgives small mishearings (&ldquo;scroll dawn&rdquo;, &ldquo;compiuter&rdquo;) and, when a phrase doesn't match, listens to it a second time in English with the command words as a hint. If the wake word is still often missed, try a two-word one like &ldquo;hey computer&rdquo;.</p>
+        <h3>My speech language isn't English</h3>
+        <p>That's fine: dictate in your language and say commands in English. When dictation is off, Saidcue tells the speech engine to expect command words, and a phrase that doesn't match gets a second listen in English. Spanish forms like &ldquo;abre&rdquo; and &ldquo;cierra&rdquo; work too.</p>
         <h3>Nothing happens in Task Manager or an installer</h3>
         <p>Windows doesn't let a normal app control windows that run as administrator, such as Task Manager, installers, and some game launchers. Voice commands can't click or type into those. If you need to, run Saidcue as administrator.</p>
         <h3>&ldquo;Click &hellip;&rdquo; can't find a button I can see</h3>

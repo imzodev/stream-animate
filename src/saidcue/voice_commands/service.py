@@ -21,8 +21,17 @@ from .agent_run import AgentMode
 from .ai_agent import AIAgent, PlanRejected
 from .config import VoiceCommandsConfig
 from .dictation_edits import apply_edit, build_lookup, match_edit
+from .hints import command_hint
+from .history import CommandLog
 from .modes import LabelsMode, ListMode, Mode, ModeSlot, choice_index
-from .parser import CommandMatcher, fill_slots, split_wake_word
+from .parser import (
+    CommandMatcher,
+    command_actions,
+    near_wake_word,
+    normalize,
+    raw_tail,
+    split_wake_word,
+)
 
 __all__ = ["VoiceCommandService", "choice_index"]
 
@@ -55,6 +64,7 @@ class VoiceCommandService:
         picker: Any = None,
         background: bool = False,
         sleep: Callable[[float], None] = time.sleep,
+        history: Optional[CommandLog] = None,
     ) -> None:
         # ``background``: multi-step AI requests run on a worker thread so
         # speech keeps flowing ("stop", "yes"). Off in tests: they run inline.
@@ -75,6 +85,12 @@ class VoiceCommandService:
         self._runner.set_labels_handler(self._on_labels)
         self._runner.set_grid_handler(self._on_grid)
         self._overlay: Any = None
+        self._history = history
+        # Re-transcribes the utterance being handled (in English, with the
+        # command words as a hint). Set by the app; ``None`` in tests.
+        self._redecoder: Optional[Callable[[], Optional[str]]] = None
+        self._heard = ""
+        self._reheard = ""
 
     @property
     def config(self) -> VoiceCommandsConfig:
@@ -88,6 +104,26 @@ class VoiceCommandService:
 
         self._overlay = overlay
 
+    @property
+    def history(self) -> Optional[CommandLog]:
+        return self._history
+
+    def set_redecoder(self, redecoder: Optional[Callable[[], Optional[str]]]) -> None:
+        """Attach a "listen again" callback for phrases that didn't match."""
+
+        self._redecoder = redecoder
+
+    def whisper_hint(self, commands_only: bool) -> Optional[str]:
+        """Text to prime Whisper with for the next utterance.
+
+        Only when the audio is probably a command (dictation is off):
+        priming dictation with command words could change what is typed.
+        """
+
+        if not self._config.enabled or not commands_only:
+            return None
+        return command_hint(self._config.wake_word)
+
     def set_picker(self, picker: Any) -> None:
         """Attach the tab picker (any object with the picker's API)."""
 
@@ -98,6 +134,7 @@ class VoiceCommandService:
 
         if not self._config.enabled or not text:
             return False
+        self._heard, self._reheard = text, ""
         engine = self._engine_getter()
 
         if self._config.dictation_editing and typing_active:
@@ -105,7 +142,9 @@ class VoiceCommandService:
             if edit is not None:
                 typer = getattr(engine, "typer", None)
                 _LOGGER.info("Dictation edit %r from %r", edit, text)
-                self._feedback(apply_edit(edit, self._runner, typer, engine), OK)
+                message = apply_edit(edit, self._runner, typer, engine)
+                self._log("edit", True, message)
+                self._feedback(message, OK)
                 return True
 
         rest = split_wake_word(text, [self._config.wake_word])
@@ -122,7 +161,7 @@ class VoiceCommandService:
             if merged is not None and self._is_actionable(merged):
                 _LOGGER.info("Joined the pending wake word with %r", text)
                 return self._run_command(merged)
-            return False
+            return self._rescue_wake_word(text)
         if not rest:
             # A bare wake word: the command is probably coming next.
             self._arm_merge()
@@ -131,8 +170,11 @@ class VoiceCommandService:
         self._clear_merge()
         return self._run_command(rest)
 
-    def _run_command(self, rest: str) -> bool:
-        """Match and run a command phrase. Returns ``True`` if consumed."""
+    def _run_command(self, rest: str, second_listen: bool = False) -> bool:
+        """Match and run a command phrase. Returns ``True`` if consumed.
+
+        ``second_listen``: ``rest`` comes from the English second listen.
+        """
 
         # An open mode wins over the command table: while the picker is
         # open, "computer, two" means "the second candidate", not "the
@@ -144,25 +186,110 @@ class VoiceCommandService:
         self.close_mode()
 
         matched = self._matcher.match(rest)
+        if matched is None:
+            # Whisper may have misheard: listen to the same audio again,
+            # in English and primed with the command words.
+            again = self._listen_again()
+            if again:
+                matched = self._matcher.match(again) or self._matcher.match_close(again)
+                if matched is not None:
+                    rest, second_listen = again, True
+        if matched is None:
+            # Still nothing: accept a near miss ("scroll dawn").
+            matched = self._matcher.match_close(rest)
         if matched is not None:
             command, slots = matched
-            actions = [fill_slots(a, slots) for a in command.actions]
+            if "text" in slots:
+                slots = {
+                    **slots,
+                    "text": self._typed_text(slots["text"], rest, second_listen),
+                }
+            actions = command_actions(command, slots)
             _LOGGER.info("Voice command %r → %s", rest, actions)
             result = self._runner.run(actions)
             if result.unmatched and self._agent is not None:
                 # e.g. "open the weather" with no app by that name: the
                 # AI may still know what to do.
+                self._log("ai", True, f"{result.message}; asked the AI")
                 self._run_ai(rest)
                 return True
+            self._log(command.id, result.ok, result.message)
             self._feedback(result.message, OK if result.ok else ERROR)
             return True
 
         if self._agent is None:
             _LOGGER.info("Unknown voice command: %r", rest)
+            self._log("unknown", False, f"Unknown command: {rest}")
             self._feedback(f"Unknown command: {rest}", ERROR)
             return True
+        self._log("ai", True, "Asked the AI")
         self._run_ai(rest)
         return True
+
+    def _listen_again(self) -> Optional[str]:
+        """The command part of a second transcription, if there is one."""
+
+        if self._redecoder is None or self._reheard:
+            return None
+        try:
+            text = self._redecoder()
+        except Exception:  # noqa: BLE001 - the first result still stands
+            _LOGGER.exception("Listening again failed")
+            return None
+        if not text:
+            return None
+        self._reheard = text
+        rest = split_wake_word(text, [self._config.wake_word])
+        _LOGGER.info("Listened again: %r → %r", self._heard, text)
+        return rest or None
+
+    def _typed_text(self, words: str, rest: str, second_listen: bool) -> str:
+        """The text to type for a ``{text}`` slot, as Whisper wrote it.
+
+        ``words`` is the normalized slot. The second listen is forced to
+        English, which can *translate* Spanish speech, so text it matched
+        is taken from the first transcription instead: the same words
+        after the same number of command words.
+        """
+
+        if not second_listen:
+            return raw_tail(self._heard, words) or words
+        lead = len(normalize(rest).split()) - len(words.split())
+        wake = self._config.wake_word
+        first = split_wake_word(self._heard, [wake])
+        if first is None:
+            first = near_wake_word(self._heard, wake)
+        if first is None:  # no wake word in it (it was said just before)
+            first = normalize(self._heard)
+        first_words = first.split()
+        if lead >= 0 and len(first_words) > lead:
+            tail = " ".join(first_words[lead:])
+            return raw_tail(self._heard, tail) or tail
+        return raw_tail(self._reheard, words) or words
+
+    def _rescue_wake_word(self, text: str) -> bool:
+        """No wake word was heard. If the start sounded like it, listen again.
+
+        "Computer" said with an accent, or with the language set to
+        Spanish, may come out as "Compiuter" or "Comput her". Only phrases
+        whose first word is close to the wake word get a second listen,
+        so ordinary dictation costs nothing extra.
+        """
+
+        rest = near_wake_word(text, self._config.wake_word)
+        if rest is None:
+            return False
+        if rest and self._is_actionable(rest):
+            # "Compiuter, scroll down": close enough, and a real command.
+            _LOGGER.info("Wake word recovered from %r", text)
+            self._clear_merge()
+            return self._run_command(rest)
+        again = self._listen_again()
+        if again is None or not self._is_actionable(again):
+            return False
+        _LOGGER.info("Wake word recovered on a second listen: %r", self._reheard)
+        self._clear_merge()
+        return self._run_command(again, second_listen=True)
 
     def _is_actionable(self, rest: str) -> bool:
         """Would ``rest`` do something on its own (a command or a choice)?
@@ -174,7 +301,10 @@ class VoiceCommandService:
         mode = self._modes.get()
         if mode is not None and mode.parse(rest) is not None:
             return True
-        return self._matcher.match(rest) is not None
+        return (
+            self._matcher.match(rest) is not None
+            or self._matcher.match_close(rest) is not None
+        )
 
     # -- wake word merge -----------------------------------------------------
 
@@ -236,6 +366,7 @@ class VoiceCommandService:
         if mode.finished:
             self._modes.clear_if(mode)
         if result is not None:
+            self._log("choice", result.ok, result.message)
             self._feedback(result.message, OK if result.ok else ERROR)
         return True
 
@@ -410,6 +541,14 @@ class VoiceCommandService:
             self._runner.use_targets(None, [])
             mode.finished = True
             self._modes.clear_if(mode)
+
+    def _log(self, command: str, ok: bool, result: str) -> None:
+        if self._history is None or not self._heard:
+            return
+        try:
+            self._history.add(self._heard, command, ok, result, reheard=self._reheard)
+        except Exception:  # noqa: BLE001 - logging must never break commands
+            _LOGGER.exception("Could not log the voice command")
 
     def _feedback(self, text: str, kind: str) -> None:
         try:

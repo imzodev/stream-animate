@@ -37,7 +37,12 @@ def parse_percent(text: str) -> Optional[int]:
 
     m = re.search(r"\d+", text)
     if m:
-        value = int(m.group(0))
+        digits = m.group(0)
+        value = int(digits)
+        if value > 100 and digits.startswith("2") and int(digits[1:]) <= 100:
+            # Whisper writes "volume to fifty" as "volume 250": the "to"
+            # became a 2.
+            value = int(digits[1:])
         return value if 0 <= value <= 100 else None
     words = [w for w in normalize(text).replace("-", " ").split() if w not in _FILLER]
     if not words:

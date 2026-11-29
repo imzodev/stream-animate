@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 _SLOT = re.compile(r"\{(\w+)\}")
@@ -42,6 +43,46 @@ def split_wake_word(text: str, wake_words: Iterable[str]) -> Optional[str]:
             rest = words[len(wake_tokens) :]
             return " ".join(_collapse_repeat(rest, wake_tokens))
     return None
+
+
+def near_wake_word(text: str, wake_word: str) -> Optional[str]:
+    """The rest of ``text`` if it *starts like* the wake word, else ``None``.
+
+    Catches the wake word misspelled by Whisper: "Compiuter, scroll down",
+    "Comput her scroll down". The exact wake word is :func:`split_wake_word`'s
+    job; this one is only asked when that failed.
+    """
+
+    wake = normalize(wake_word).replace(" ", "")
+    words = normalize(text).split()
+    if len(wake) < 4 or not words:
+        return None
+    wake_tokens = normalize(wake_word).split()
+    n = len(wake_tokens)
+    # The first word must itself look like the start of the wake word, so
+    # "we compute it" isn't read as "wecompute" ~ "computer".
+    if similarity(words[0], wake_tokens[0]) < 0.5:
+        return None
+    best, best_take = 0.0, 0
+    for take in (n, n + 1):
+        if take > len(words):
+            break
+        head = "".join(words[:take])
+        score = similarity(head, wake)
+        if score > best:
+            best, best_take = score, take
+    if best < WAKE_SIMILARITY:
+        return None
+    return " ".join(words[best_take:])
+
+
+# How close a misspelled wake word must be ("compiuter" ~ "computer" is
+# 0.94; the Spanish "computadora" is 0.74 and doesn't count).
+WAKE_SIMILARITY = 0.8
+
+
+def similarity(a: str, b: str) -> float:
+    return SequenceMatcher(None, a, b).ratio()
 
 
 def _collapse_repeat(words: List[str], wake_tokens: List[str]) -> List[str]:
@@ -108,6 +149,9 @@ class CommandMatcher:
             reverse=True,
         )
         self._entries = entries
+        self._vocab = frozenset(
+            w for _n, prefix, suffix, _s, _c in entries for w in prefix + suffix
+        )
 
     def match(self, command_text: str) -> Optional[Tuple[Any, Dict[str, str]]]:
         words = normalize(command_text).split()
@@ -131,6 +175,184 @@ class CommandMatcher:
             return command, slots
         return None
 
+    # -- near misses -----------------------------------------------------------
+
+    def match_close(self, command_text: str) -> Optional[Tuple[Any, Dict[str, str]]]:
+        """Match a phrase Whisper got *almost* right.
+
+        Only asked after :meth:`match` failed. Three steps, safest first:
+
+        1. Fix known mishearings word by word ("next tap" → "next tab",
+           "escrol" → "scroll") and match exactly.
+        2. Compare the whole phrase with every template that has no slot
+           and as many words; take the best only if it is close
+           (``PHRASE_SIMILARITY``) and clearly ahead of the runner-up, so
+           "minimise window" can't turn into "maximize window".
+        3. Templates with a slot: their fixed words may be slightly off
+           ("lunch spotify" → "launch {name}"); the slot keeps the words
+           as heard.
+        """
+
+        words = normalize(command_text).split()
+        if not words:
+            return None
+        fixed = [self._fix_word(w) for w in words]
+        if fixed != words:
+            exact = self.match(" ".join(fixed))
+            if exact is not None:
+                return exact
+        # A mishearing can also be a real command word used wrongly:
+        # "computer, tap" is "tab" ("tap" alone is no command).
+        forced = [MISHEARD.get(w, w) for w in fixed]
+        if forced != fixed:
+            exact = self.match(" ".join(forced))
+            if exact is not None:
+                return exact
+
+        joined = " ".join(fixed)
+        scores: Dict[Any, float] = {}
+        for _n, prefix, suffix, slot, command in self._entries:
+            # Same number of words only: a near miss is a misspelling,
+            # not an extra or missing word ("send the message" is not
+            # "send message", which would press Enter).
+            if slot is not None or len(prefix) != len(fixed):
+                continue
+            score = similarity(joined, " ".join(prefix))
+            if score > scores.get(command, 0.0):
+                scores[command] = score
+        if scores:
+            ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+            best, top = ranked[0]
+            runner_up = ranked[1][1] if len(ranked) > 1 else 0.0
+            if top >= PHRASE_SIMILARITY and top - runner_up >= PHRASE_MARGIN:
+                return best, {}
+
+        for _n, prefix, suffix, slot, command in self._entries:
+            if slot is None or not (prefix or suffix):
+                continue
+            end = len(words) - len(suffix)
+            if end <= len(prefix):
+                continue
+            if not _words_close(fixed[: len(prefix)], prefix):
+                continue
+            if suffix and not _words_close(fixed[end:], suffix):
+                continue
+            slots = {slot: " ".join(words[len(prefix) : end])}
+            accepts = _accepts(command)
+            if accepts is not None and not accepts(slots):
+                continue
+            return command, slots
+        return None
+
+    def _fix_word(self, word: str) -> str:
+        if word in self._vocab:
+            return word
+        alias = MISHEARD.get(word)
+        if alias is not None:
+            return alias
+        # Spanish speakers (and Whisper set to Spanish) add an "e" before
+        # s + consonant: "escroll", "eskip", "esnap".
+        if word.startswith("es") and len(word) > 3 and word[1:] in self._vocab:
+            return word[1:]
+        if word.startswith("es") and len(word) > 4:
+            stripped = word[1:]
+            close = self._closest(stripped)
+            if close is not None:
+                return close
+        return word
+
+    def _closest(self, word: str) -> Optional[str]:
+        best, best_score = None, 0.0
+        for v in self._vocab:
+            if len(v) < 4:
+                continue
+            score = similarity(word, v)
+            if score > best_score:
+                best, best_score = v, score
+        return best if best_score >= WORD_SIMILARITY else None
+
+
+# Whole phrase vs. a template with as many words and no slot ("scroll
+# dawn" vs "scroll down" is 0.91, "snap lift" vs "snap left" 0.89).
+PHRASE_SIMILARITY = 0.84
+# The best template must beat the next-best command by this much.
+PHRASE_MARGIN = 0.06
+# One word vs. one template word ("lunch" ~ "launch" 0.91, "paste" ~
+# "taste" 0.8 does not count).
+WORD_SIMILARITY = 0.85
+
+# Words Whisper writes instead of a command word. Applied only after an
+# exact match failed, so a real "tap escape" still means "tap {key}".
+MISHEARD = {
+    "tap": "tab",
+    "tabs": "tab",
+    "tub": "tab",
+    "add": "ad",
+    "adds": "ads",
+    "dawn": "down",
+    "daun": "down",
+    "town": "down",
+    "don": "down",
+    "dow": "down",
+    "op": "up",
+    "escrol": "scroll",
+    "escroll": "scroll",
+    "scrol": "scroll",
+    "scrolled": "scroll",
+    "scrolling": "scroll",
+    "skrol": "scroll",
+    "maximise": "maximize",
+    "minimise": "minimize",
+    "maximized": "maximize",
+    "minimized": "minimize",
+    "grit": "grid",
+    "greed": "grid",
+    "great": "grid",
+    "greet": "grid",
+    "clic": "click",
+    "klick": "click",
+    "clique": "click",
+    "cleek": "click",
+    "clicks": "click",
+    "lable": "label",
+    "lift": "left",
+    "rite": "right",
+    "mutes": "mute",
+    "muted": "mute",
+    "posit": "paste",
+    "peist": "paste",
+    "copi": "copy",
+    "undue": "undo",
+    "inter": "enter",
+    "entre": "enter",
+    "escap": "escape",
+    "eskape": "escape",
+}
+
+
+def _words_close(heard: Sequence[str], template: Sequence[str]) -> bool:
+    """Each word close; one short linking word may differ outright.
+
+    "dictate a notepad" is "dictate in {name}": Whisper often swaps
+    "in", "on", "to" and "a". That is allowed once, and only next to a
+    long word that matched exactly, so "go a" never passes for "go to".
+    """
+
+    if len(heard) != len(template):
+        return False
+    swapped = 0
+    anchored = False
+    for h, w in zip(heard, template):
+        if h == w:
+            anchored = anchored or len(w) >= 4
+            continue
+        if len(w) <= 2 and len(h) <= 2:
+            swapped += 1
+            continue
+        if len(w) < 4 or similarity(h, w) < WORD_SIMILARITY:
+            return False
+    return swapped == 0 or (swapped == 1 and anchored)
+
 
 def _accepts(command: Any):
     return getattr(command, "accepts", None)
@@ -146,3 +368,52 @@ def fill_slots(value, slots: Dict[str, str]):
     if isinstance(value, list):
         return [fill_slots(v, slots) for v in value]
     return value
+
+
+def command_actions(command: Any, slots: Dict[str, str]) -> List[Any]:
+    """``command``'s actions with the slots filled in.
+
+    An action that only types a slot that wasn't said is left out: "start
+    dictation" on its own turns dictation on and types nothing, while
+    "start dictation hello" also types "hello".
+    """
+
+    out = []
+    for action in command.actions:
+        filled = fill_slots(action, slots)
+        if (
+            isinstance(filled, dict)
+            and filled.get("type") == "type_text"
+            and _SLOT.fullmatch(str(filled.get("text", "")))
+        ):
+            continue
+        out.append(filled)
+    return out
+
+
+_TOKEN = re.compile(r"\S+")
+
+
+def raw_tail(raw: str, words: str) -> Optional[str]:
+    """The end of ``raw`` that reads as ``words``, as Whisper wrote it.
+
+    Slots are normalized (lowercase, no accents or punctuation), which is
+    right for matching but wrong for typing: "Computer, type Hola, ¿cómo
+    estás?" should type "Hola, ¿cómo estás?", not "hola como estas".
+    ``None`` when the words don't line up with whole tokens of ``raw``.
+    """
+
+    want = normalize(words).split()
+    if not want:
+        return None
+    count = 0
+    for token in reversed(list(_TOKEN.finditer(raw))):
+        count += len(normalize(token.group()).split())
+        if count == len(want):
+            tail = raw[token.start() :]
+            if normalize(tail).split() != want:
+                return None
+            return tail.lstrip(" ,:;") or None
+        if count > len(want):
+            return None
+    return None

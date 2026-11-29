@@ -7,7 +7,8 @@ half and leaves fragments — the tail of a word, a breath — that the model
 while the speaker is talking and emits the whole phrase once a pause is
 detected, so Whisper always sees complete words with surrounding context.
 
-Speech/silence is decided per short analysis frame by RMS energy against the
+Speech/silence is decided per short analysis frame, by Silero VAD when it
+is given (see :mod:`.vad`) and otherwise by RMS energy against the
 configured threshold. faster-whisper's own VAD still runs on each utterance
 to trim residual silence before inference.
 """
@@ -15,7 +16,7 @@ to trim residual silence before inference.
 from __future__ import annotations
 
 from collections import deque
-from typing import Deque, List
+from typing import Any, Deque, List, Optional
 
 import numpy as np
 
@@ -37,6 +38,9 @@ class UtteranceSegmenter:
         pre_roll_ms: Audio kept from before speech onset so the first
             syllable isn't clipped.
         tail_ms: Trailing silence kept at the end of an utterance.
+        vad: Optional speech detector with ``frame_samples`` and
+            ``is_speech(frame, in_speech)`` (:class:`.vad.SileroStream`).
+            Without it, loudness decides.
     """
 
     def __init__(
@@ -49,23 +53,30 @@ class UtteranceSegmenter:
         min_speech_ms: int = 200,
         pre_roll_ms: int = 300,
         tail_ms: int = 150,
+        vad: Optional[Any] = None,
     ) -> None:
-        self._frame_len = max(1, int(sample_rate * _FRAME_MS / 1000))
+        self._vad = vad
+        if vad is not None:
+            self._frame_len = int(vad.frame_samples)
+        else:
+            self._frame_len = max(1, int(sample_rate * _FRAME_MS / 1000))
+        frame_ms = max(1, round(1000 * self._frame_len / sample_rate))
         self._threshold = float(silence_threshold)
-        self._end_silence_frames = max(1, end_silence_ms // _FRAME_MS)
+        self._end_silence_frames = max(1, end_silence_ms // frame_ms)
         self._max_frames = max(
-            self._end_silence_frames + 1, int(max_utterance_seconds * 1000 / _FRAME_MS)
+            self._end_silence_frames + 1, int(max_utterance_seconds * 1000 / frame_ms)
         )
-        self._min_speech_frames = max(1, min_speech_ms // _FRAME_MS)
-        self._tail_frames = max(0, tail_ms // _FRAME_MS)
-        self._lookback_frames = max(1, 1000 // _FRAME_MS)
+        self._min_speech_frames = max(1, min_speech_ms // frame_ms)
+        self._tail_frames = max(0, tail_ms // frame_ms)
+        self._lookback_frames = max(1, 1000 // frame_ms)
 
         self._leftover = np.zeros(0, dtype=np.float32)
         self._pre_roll: Deque[np.ndarray] = deque(
-            maxlen=max(0, pre_roll_ms // _FRAME_MS)
+            maxlen=max(0, pre_roll_ms // frame_ms)
         )
         self._frames: List[np.ndarray] = []
         self._energies: List[float] = []
+        self._voiced: List[bool] = []
         self._in_speech = False
         self._speech_frames = 0
         self._trailing_silence = 0
@@ -74,12 +85,20 @@ class UtteranceSegmenter:
     def in_speech(self) -> bool:
         return self._in_speech
 
+    @property
+    def detector(self) -> str:
+        """``"silero"`` or ``"energy"``, for logs."""
+
+        return "silero" if self._vad is not None else "energy"
+
     def reset(self) -> None:
         """Drop everything buffered (e.g. when listening is paused)."""
 
         self._leftover = np.zeros(0, dtype=np.float32)
         self._pre_roll.clear()
         self._clear_utterance()
+        if self._vad is not None:
+            self._vad.reset()
 
     def feed(self, block: np.ndarray) -> List[np.ndarray]:
         """Add an audio block; return any utterances completed by it."""
@@ -113,7 +132,10 @@ class UtteranceSegmenter:
 
     def _push_frame(self, frame: np.ndarray):
         energy = float(np.sqrt(np.mean(np.square(frame))))
-        voiced = energy >= self._threshold
+        if self._vad is not None:
+            voiced = self._vad.is_speech(frame, self._in_speech)
+        else:
+            voiced = energy >= self._threshold
 
         if not self._in_speech:
             if not voiced:
@@ -123,10 +145,12 @@ class UtteranceSegmenter:
             self._in_speech = True
             self._frames = list(self._pre_roll)
             self._energies = [0.0] * len(self._frames)
+            self._voiced = [False] * len(self._frames)
             self._pre_roll.clear()
 
         self._frames.append(frame)
         self._energies.append(energy)
+        self._voiced.append(voiced)
         if voiced:
             self._speech_frames += 1
             self._trailing_silence = 0
@@ -158,11 +182,13 @@ class UtteranceSegmenter:
         cut = start + int(np.argmin(window)) + 1
         head, tail = self._frames[:cut], self._frames[cut:]
         tail_energies = self._energies[cut:]
+        tail_voiced = self._voiced[cut:]
         enough = self._speech_frames >= self._min_speech_frames
         # Carry the remainder over as the start of the next utterance.
         self._frames = list(tail)
         self._energies = list(tail_energies)
-        self._speech_frames = sum(1 for e in tail_energies if e >= self._threshold)
+        self._voiced = list(tail_voiced)
+        self._speech_frames = sum(tail_voiced)
         self._trailing_silence = 0
         if not enough:
             return None
@@ -171,6 +197,7 @@ class UtteranceSegmenter:
     def _clear_utterance(self) -> None:
         self._frames = []
         self._energies = []
+        self._voiced = []
         self._in_speech = False
         self._speech_frames = 0
         self._trailing_silence = 0

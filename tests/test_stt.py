@@ -370,6 +370,7 @@ def _make_engine(
     engine = STTEngine(
         cfg,
         audio_capture=cap,
+        speech_detection="energy",  # test tones aren't speech
         transcriber=transcriber,
         typer=typer,
         on_phrase=events.append,
@@ -558,6 +559,7 @@ def test_engine_microphone_failure_emits_status():
     engine = STTEngine(
         cfg,
         audio_capture=cap,
+        speech_detection="energy",  # test tones aren't speech
         transcriber=WhisperTranscriber(model_loader=lambda _n: FakeWhisperModel()),
         on_status=statuses.append,
     )
@@ -732,3 +734,91 @@ def test_text_typer_keys_with_delay_types_per_character():
 def test_text_typer_rejects_unknown_method():
     with pytest.raises(ValueError):
         TextTyper(method="telepathy")
+
+
+# ---------------------------------------------------------------------------
+# Spoken symbols ("cien símbolo por ciento" → "cien%")
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "spoken, typed",
+    [
+        ("cien símbolo por ciento", "cien%"),
+        ("Cien, símbolo por ciento de descuento.", "Cien% de descuento."),
+        ("ruta símbolo diagonal usuarios", "ruta/usuarios"),
+        ("Juan, símbolo arroba gmail", "Juan@gmail"),
+        ("mi archivo símbolo guion bajo final", "mi archivo_final"),
+        ("Signo de pesos 50.", "$50."),
+        ("símbolo de pesos 50", "$50"),
+        ("dos símbolo más dos", "dos + dos"),
+        ("símbolo abre paréntesis hola símbolo cierra paréntesis", "(hola)"),
+        ("hola símbolo coma que tal", "hola, que tal"),
+        ("signo de interrogación", "?"),
+        ("símbolo punto y coma", ";"),
+        ("symbol slash", "/"),
+        ("the dollar sign 5", "the $5"),
+        ("símbolo %", "%"),
+    ],
+)
+def test_spoken_symbols_become_symbols(spoken, typed):
+    from saidcue.stt.symbols import apply_symbols
+
+    result = apply_symbols(spoken)
+    assert result.text == typed and result.changed
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "el guion de la película",
+        "dos más dos son cuatro",
+        "el signo de los tiempos",
+        "es un símbolo. Luego seguimos",
+        "punto final",
+    ],
+)
+def test_plain_words_stay_words(sentence):
+    from saidcue.stt.symbols import apply_symbols
+
+    result = apply_symbols(sentence)
+    assert result.text == sentence and not result.changed
+
+
+def test_spoken_symbol_alone_glues_both_ways():
+    from saidcue.stt.symbols import apply_symbols
+
+    slash = apply_symbols("Símbolo diagonal.")
+    assert (slash.text, slash.glue_left, slash.glue_right) == ("/", True, True)
+    percent = apply_symbols("símbolo por ciento")
+    assert (percent.glue_left, percent.glue_right) == (True, False)
+    dollar = apply_symbols("signo de pesos")
+    assert (dollar.glue_left, dollar.glue_right) == (False, True)
+
+
+def test_type_spoken_joins_symbols_to_the_previous_phrase():
+    from pynput.keyboard import Key
+
+    controller = _FakeKeyController()
+    typer = TextTyper(controller_factory=lambda: controller, window=64)
+    typer.type_spoken("ruta", append_space=True)
+    typer.type_spoken("Símbolo diagonal.", append_space=True)
+    typer.type_spoken("usuarios", append_space=True)
+    # The space after "ruta" is erased, and "/" gets no space after it.
+    assert controller.typed == ["ruta ", "/", "usuarios "]
+    assert controller.events == [("press", Key.backspace), ("release", Key.backspace)]
+    assert typer.tail() == "ruta/usuarios "
+
+
+def test_type_spoken_repeated_symbol_is_not_deduplicated():
+    controller = _FakeKeyController()
+    typer = TextTyper(controller_factory=lambda: controller, window=64)
+    typer.type_spoken("símbolo diagonal", append_space=True)
+    typer.type_spoken("símbolo diagonal", append_space=True)
+    assert controller.typed == ["/", "/"]
+
+
+def test_type_spoken_plain_text_is_typed_as_before():
+    controller = FakeController()
+    typer = TextTyper(controller_factory=lambda: controller, window=64)
+    assert typer.type_spoken("hola mundo", append_space=True) == "hola mundo "

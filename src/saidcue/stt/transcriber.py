@@ -32,6 +32,80 @@ _LOGGER = logging.getLogger(__name__)
 _FASTER = "faster"
 _OPENAI = "openai"
 
+# What Whisper "hears" in breaths, clicks and room noise: phrases from
+# the subtitled videos it was trained on. Dropped when the model wasn't
+# sure there was speech at all (see ``_is_phantom``).
+PHANTOM_PHRASES = frozenset(
+    {
+        "you",
+        "thank you",
+        "thank you very much",
+        "thanks for watching",
+        "thank you for watching",
+        "thanks for watching and see you next time",
+        "please subscribe",
+        "bye",
+        "bye bye",
+        "so",
+        "okay",
+        "oh",
+        "hmm",
+        "gracias",
+        "muchas gracias",
+        "gracias por ver",
+        "gracias por ver el video",
+        "subtitulos realizados por la comunidad de amara org",
+        "subtitulos por la comunidad de amara org",
+        "amara org",
+        "suscribete",
+        "adios",
+    }
+)
+
+
+def _norm(text: str) -> str:
+    import unicodedata
+
+    decomposed = unicodedata.normalize("NFKD", text.lower())
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join("".join(c if c.isalnum() else " " for c in plain).split())
+
+
+def _gpu_works(model) -> bool:
+    """Run one second of silence through ``model``: does CUDA really work?"""
+
+    try:
+        segments, _info = model.transcribe(
+            np.zeros(16000, dtype=np.float32), language="en", vad_filter=False
+        )
+        list(segments)
+        return True
+    except Exception as exc:  # noqa: BLE001 - any failure means "use the CPU"
+        _LOGGER.warning("GPU check failed: %s", exc)
+        return False
+
+
+def _vad_files_missing() -> bool:
+    """Are faster-whisper's Silero VAD model files absent from this install?"""
+
+    try:
+        from faster_whisper.utils import get_assets_path
+    except Exception:  # noqa: BLE001
+        return False
+    folder = get_assets_path()
+    return not all(
+        os.path.isfile(os.path.join(folder, f))
+        for f in ("silero_encoder_v5.onnx", "silero_decoder_v5.onnx")
+    )
+
+
+def _is_phantom(text: str, no_speech: float, logprob: float) -> bool:
+    """A stock phrase Whisper wasn't confident about: probably not speech."""
+
+    if _norm(text) not in PHANTOM_PHRASES:
+        return False
+    return no_speech > 0.15 or logprob < -0.5
+
 
 def _ensure_cuda_dll_path() -> None:
     """Make the pip-installed NVIDIA CUDA DLLs loadable on Windows.
@@ -144,6 +218,19 @@ class WhisperTranscriber:
                 device,
                 compute_type,
             )
+            model = WhisperModel(name, device=device, compute_type=compute_type)
+            if device != "cuda" or _gpu_works(model):
+                return model
+            # A GPU is present but CUDA can't run (e.g. cuBLAS/cuDNN DLLs
+            # missing from the install): it only fails on the first real
+            # transcription, so test now and use the CPU instead.
+            del model
+            self._device = "cpu"
+            device, compute_type = self._resolve_device_compute()
+            _LOGGER.warning(
+                "GPU transcription failed; using the CPU (compute_type=%s)",
+                compute_type,
+            )
             return WhisperModel(name, device=device, compute_type=compute_type)
         except Exception as exc:  # noqa: BLE001 - fall back on any init failure
             _LOGGER.warning(
@@ -193,38 +280,80 @@ class WhisperTranscriber:
         self,
         audio: np.ndarray,
         language: str = "auto",
+        *,
+        hint: Optional[str] = None,
     ) -> str:
-        """Transcribe a single audio chunk. Loads the model lazily."""
+        """Transcribe a single audio chunk. Loads the model lazily.
+
+        ``hint`` is text the model treats as what was said just before
+        (faster-whisper ``hotwords``, openai-whisper ``initial_prompt``).
+        It steers spelling towards the words in it, e.g. the voice
+        commands, without forcing them.
+        """
 
         self.load()
         if self._backend == _FASTER:
-            return self._transcribe_faster(audio, language)
-        return self._transcribe_openai(audio, language)
+            return self._transcribe_faster(audio, language, hint)
+        return self._transcribe_openai(audio, language, hint)
 
-    def _transcribe_faster(self, audio: np.ndarray, language: str) -> str:
+    def _transcribe_faster(
+        self, audio: np.ndarray, language: str, hint: Optional[str] = None
+    ) -> str:
         """faster-whisper path: iterate the segment generator into text."""
 
-        kwargs: dict = {"vad_filter": self._vad_filter}
+        kwargs: dict = {
+            "vad_filter": self._vad_filter,
+            # Each utterance is independent; carrying text across 30 s
+            # windows only feeds repetition loops.
+            "condition_on_previous_text": False,
+        }
         if language and language != "auto":
             kwargs["language"] = language
+        if hint:
+            kwargs["hotwords"] = hint
         with self._lock:
             try:
                 segments, _info = self._model.transcribe(audio, **kwargs)  # type: ignore[union-attr]
             except TypeError:
-                # Older faster-whisper without vad_filter support — retry plain.
-                kwargs.pop("vad_filter", None)
+                # Older faster-whisper: retry with only the basics.
+                kwargs = {k: v for k, v in kwargs.items() if k == "language"}
+                segments, _info = self._model.transcribe(audio, **kwargs)  # type: ignore[union-attr]
+            except Exception as exc:  # noqa: BLE001
+                if not kwargs.get("vad_filter") or not _vad_files_missing():
+                    raise
+                # The VAD filter needs model files that a broken install may
+                # lack. Transcribing without it beats not transcribing.
+                _LOGGER.warning("Whisper VAD filter failed, turning it off: %s", exc)
+                self._vad_filter = False
+                kwargs["vad_filter"] = False
                 segments, _info = self._model.transcribe(audio, **kwargs)  # type: ignore[union-attr]
             # The segment generator is lazy; materialize it inside the lock
             # so the (single, shared) model isn't re-entered concurrently.
-            text = "".join(segment.text for segment in segments)
-        return text.strip()
+            segments = list(segments)
+        text = "".join(segment.text for segment in segments).strip()
+        if segments and text:
+            no_speech = max(getattr(s, "no_speech_prob", 0.0) for s in segments)
+            logprob = min(getattr(s, "avg_logprob", 0.0) for s in segments)
+            if _is_phantom(text, no_speech, logprob):
+                _LOGGER.info(
+                    "Dropped %r: no speech likely (no_speech=%.2f, logprob=%.2f)",
+                    text,
+                    no_speech,
+                    logprob,
+                )
+                return ""
+        return text
 
-    def _transcribe_openai(self, audio: np.ndarray, language: str) -> str:
+    def _transcribe_openai(
+        self, audio: np.ndarray, language: str, hint: Optional[str] = None
+    ) -> str:
         """openai-whisper path: a single dict/object result."""
 
         kwargs: dict = {}
         if language and language != "auto":
             kwargs["language"] = language
+        if hint:
+            kwargs["initial_prompt"] = hint
         with self._lock:
             result = self._model.transcribe(audio, **kwargs)  # type: ignore[union-attr]
         if isinstance(result, dict):

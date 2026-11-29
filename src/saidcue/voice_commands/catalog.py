@@ -60,6 +60,12 @@ def _is_key(slots: Dict[str, str]) -> bool:
     return parse_key_press(slots.get("key", "")) is not None
 
 
+def _is_level(slots: Dict[str, str]) -> bool:
+    from .audio import parse_percent
+
+    return parse_percent(slots.get("level", "")) is not None
+
+
 def _is_count(slots: Dict[str, str]) -> bool:
     """No count said ("next word"), or one that reads as a number."""
 
@@ -301,10 +307,21 @@ COMMANDS: Tuple[CatalogCommand, ...] = (
     # -- dictation -----------------------------------------------------------
     _cmd("dictate_in", "Dictation", "Focus a window and start dictating into it",
          ["dictate in {name}", "type in {name}", "write in {name}"], *_focus_then_dictate()),
-    _cmd("start_dictation", "Dictation", "Start dictating into the focused window",
-         ["start dictation", "start typing", "dictate here"], {"type": "dictation", "state": "on"}),
+    # "Start dictation hello there" in one breath also types "hello there",
+    # so there's no pause to wait through after the command.
+    _cmd("start_dictation", "Dictation",
+         "Start dictating into the focused window (keep talking: what follows is typed)",
+         ["start dictation", "start typing", "dictate here", "dictation on", "dictado",
+          "start dictation {text}", "start typing {text}", "dictation on {text}",
+          "dictate here {text}"],
+         {"type": "dictation", "state": "on"},
+         {"type": "type_text", "text": "{text}", "dictated": True}),
     _cmd("stop_dictation", "Dictation", "Stop dictating",
-         ["stop dictation", "stop typing"], {"type": "dictation", "state": "off"}),
+         ["stop dictation", "stop typing", "dictation off"], {"type": "dictation", "state": "off"}),
+    # One sentence, no mode: "computer, type see you at five".
+    _cmd("type_text", "Dictation", "Type one sentence without turning dictation on",
+         ["type {text}", "write {text}", "escribe {text}", "escribir {text}"],
+         {"type": "type_text", "text": "{text}", "dictated": True}),
     # -- editing -------------------------------------------------------------
     _cmd("save", "Editing", "Save (Ctrl+S)", ["save", "save file"], _keys("<ctrl>+s")),
     _cmd("copy", "Editing", "Copy (Ctrl+C)", ["copy", "copy that"], _keys("<ctrl>+c")),
@@ -338,6 +355,9 @@ COMMANDS: Tuple[CatalogCommand, ...] = (
          ["set volume to {level}", "set the volume to {level}", "volume to {level}",
           "volume at {level}", "set volume {level}"],
          {"type": "volume", "level": "{level}"}),
+    # "volume 50", and "volume to fifty" when Whisper writes it "volume 250".
+    _cmd("volume_level", "Media", "Set the volume to a number (0-100)",
+         ["volume {level}"], {"type": "volume", "level": "{level}"}, accepts=_is_level),
     _cmd("mute", "Media", "Mute the sound",
          ["mute", "volume off", "sound off", "turn off the volume", "turn the volume off",
           "turn off the sound", "turn the sound off", "silence"],

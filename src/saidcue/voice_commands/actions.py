@@ -483,8 +483,17 @@ class ActionRunner:
     def _do_type_text(self, a) -> ActionResult:
         if self._typer is None:
             return ActionResult(False, "Typing is not available")
-        self._typer.type_text(a["text"], append_space=False)
-        return ActionResult(True, "")
+        if not a.get("dictated"):
+            self._typer.type_text(a["text"], append_space=False)
+            return ActionResult(True, "")
+        engine = self._engine_getter()
+        append_space = getattr(getattr(engine, "config", None), "append_space", True)
+        type_spoken = getattr(self._typer, "type_spoken", None)
+        if type_spoken is not None:
+            type_spoken(a["text"], append_space=append_space)
+        else:
+            self._typer.type_text(a["text"], append_space=append_space)
+        return ActionResult(True, f"Typed: {a['text'][:40]}")
 
     def _do_dictation(self, a) -> ActionResult:
         engine = self._engine_getter()

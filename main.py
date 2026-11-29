@@ -9,6 +9,7 @@ import re
 import sys
 import warnings
 from pathlib import Path
+from typing import Optional
 import os
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -89,6 +90,16 @@ def parse_args() -> argparse.Namespace:
             "Download the Whisper model used by the STT config and exit. "
             "Use --model NAME to download a specific model without "
             "reading the config."
+        ),
+    )
+    parser.add_argument(
+        "--transcribe",
+        metavar="WAV",
+        default=None,
+        help=(
+            "Transcribe a 16 kHz WAV file with the configured model, print "
+            "the text and the voice command it would run, and exit. Checks "
+            "that a build can actually hear."
         ),
     )
     parser.add_argument(
@@ -189,9 +200,47 @@ def preload_stt_model(model_name: str) -> int:
     return 0
 
 
+def transcribe_file(path: str, model_name: Optional[str]) -> int:
+    """Run one WAV file through speech detection, Whisper and the matcher."""
+
+    import dataclasses
+
+    from saidcue.models import STTConfig
+    from saidcue.stt.transcriber import WhisperTranscriber
+    from saidcue.stt.vad import load_silero
+    from saidcue.voice_commands import COMMANDS
+    from saidcue.voice_commands.evaluation import read_wav
+    from saidcue.voice_commands.hints import command_hint
+    from saidcue.voice_commands.parser import CommandMatcher, split_wake_word
+
+    stt = registry.get_stt_config() or STTConfig()
+    if model_name:
+        stt = dataclasses.replace(stt, model=model_name)
+    try:
+        audio = read_wav(Path(path))
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    vad = load_silero(16000)
+    print(f"speech detection: {'silero' if vad else 'loudness (Silero missing)'}")
+    transcriber = WhisperTranscriber(model_name=stt.model)
+    text = transcriber.transcribe(
+        audio, language=stt.language, hint=command_hint("computer")
+    )
+    print(f"model: {stt.model} ({transcriber.backend}), language: {stt.language}")
+    print(f"heard: {text!r}")
+    rest = split_wake_word(text, ["computer"])
+    match = CommandMatcher(COMMANDS).match(rest) if rest else None
+    print(f"command: {match[0].id if match else '-'}")
+    return 0 if text else 1
+
+
 def main() -> None:
     args = parse_args()
     configure_logging(args.log_level)
+
+    if args.transcribe:
+        sys.exit(transcribe_file(args.transcribe, args.model))
 
     if args.stt_status:
         print_stt_status()
