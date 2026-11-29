@@ -306,6 +306,8 @@ Control the PC by voice. Start a phrase with the **wake word**, then say a comma
 - "**computer, tab gmail**" / "**computer, the gmail tab**" / "**computer, tab with gmail**" → switches to that tab. The name can come first or last, and the search covers the browsers *and* Windows Terminal
 - "**computer, go to spotify**" → brings the window whose title contains *spotify* to front
 - "**computer, dictate in notepad**" → focuses that window and turns dictation typing on
+- "**computer, start dictation hello how are you**" → turns dictation on *and* types "hello how are you": keep talking after the command, no pause needed. "**dictation on**" / "**dictation off**" work too
+- "**computer, type see you at five**" / "**escribe nos vemos a las cinco**" → types just that sentence (accents and punctuation as heard) without turning dictation on
 - "**computer, next song**" / "**pause**" → media keys
 - "**computer, turn the volume down**" / "**volume up**" / "**turn it up**" → ±10% ("**volume down a lot**" → ±30%)
 - "**computer, set the volume to 50**" / "**volume to fifty percent**" / "**set volume to half**" → exact level
@@ -317,6 +319,25 @@ Control the PC by voice. Start a phrase with the **wake word**, then say a comma
 - "**computer, press enter**" / "**hit enter**" / "**submit**" / "**send it**" → presses Enter, to submit the form or message you just typed. Spanish "presiona enter" / "enviar" work too
 - "**computer, ask how tall is Everest**" / "**explain …**" / "**what is …**" / "**who is …**" / "**why …**" / "**how …**" → asks the AI Assistant and shows the answer in its panel. "**computer, ask a question**" (or just "**computer, assistant**") starts listening, then you say the question. Needs the AI Assistant set up (see below)
 - "**computer, scroll down**" / "**scroll up**" → scrolls one screen, so you see the next part of the page. "**scroll down a little**" nudges it, "**scroll down more**" goes three screens, and "**scroll to top**" / "**scroll to bottom**" go all the way
+
+### When a Command Isn't Understood
+- **Settings → Voice Commands → 🕘 Recent commands** lists what was heard after the wake word, what ran, and the result. Only commands are kept (never dictation), in `command_history.jsonl` in the Saidcue settings folder.
+- With dictation off, Whisper is primed with the command words, so "next tab" isn't written "next tap". This matters most when the speech language is set to something other than English.
+- A phrase that doesn't match is listened to a second time, in English, with the same hint. A misspelled wake word ("Compiuter") gets that second listen too.
+- Near misses are accepted when they are clearly one command: "scroll dawn", "snap lift", "escroll down", "lunch spotify". A near miss must have the same number of words, so "send the message" never becomes "send message".
+- Speech is told from silence by Silero VAD (bundled with faster-whisper), so fans and keyboards don't run phrases together and soft speech isn't cut off.
+
+#### Measuring accuracy
+`tools/accuracy/` scores how many spoken commands are understood, through the same path the app uses (speech detection, Whisper, matching), without clicking anything:
+
+```bash
+python tools/accuracy/record.py build/accuracy/mine      # record your own voice (once)
+python tools/accuracy/evaluate.py build/accuracy/mine    # score it with your settings
+python tools/accuracy/evaluate.py build/accuracy/mine --compare   # what each improvement is worth
+python tools/accuracy/synth.py --out build/accuracy/synth --noise 18   # robot-voice set, no mic needed
+```
+
+`python main.py --transcribe clip.wav` runs one 16 kHz WAV through the configured model and prints what was heard and which command it would run (handy to check that a build can hear).
 
 ### Controlling the Whole Computer
 - **Apps:** "**computer, open OBS**" / "**launch spotify**" / "**start discord**" opens any app from the Start menu (desktop and Store apps). When several match ("open visual studio") you pick from a list. "**open github dot com**" opens the site. "**close spotify**" closes that app's window.
@@ -371,6 +392,8 @@ The commands are a built-in English set; the settings window's **Voice Commands*
 **Wake word:** pick one of the presets (`computer`, `hey computer`, `assistant`, `hey assistant`, `companion`) or type your own. Two-word wake words like "hey computer" misfire less, because ordinary sentences rarely start with them.
 
 **Dictation editing** works while typing mode is on, with no wake word, but only when the *whole* phrase is the command: "new line", "new paragraph", "scratch that" (erases the last phrase), "delete word", "select all", "stop typing". To submit what you typed, say "**press enter**", "**submit**" or "**send it**" (also "hit enter", "press return", "send message", "enter") after a short pause; it presses Enter, which sends a chat message or submits a form. "New line" only adds a line, in the same way.
+
+**Symbols** while dictating (or in "computer, type …"): say "**símbolo**" (or "signo", "symbol") followed by the name, anywhere in a sentence. "cien símbolo por ciento" → `cien%`, "ruta símbolo diagonal usuarios" → `ruta/usuarios`, "signo de pesos 50" → `$50`, "juan símbolo arroba gmail" → `juan@gmail`. Spanish and English names: diagonal/slash `/`, barra invertida/backslash `\`, guion/hyphen `-`, guion bajo/underscore `_`, por ciento/percent `%`, pesos/dollar `$`, numeral/hash `#`, arroba/at `@`, punto/dot `.`, coma `,`, dos puntos `:`, punto y coma `;`, más/plus `+`, igual/equals `=`, asterisco `*`, abre/cierra paréntesis `( )`, corchete `[ ]`, llave `{ }`, comillas `"`, abre/cierra interrogación `¿ ?`, menor/mayor que `< >`, euro `€`. Symbols like `/` and `@` join the words on both sides, `%` and `,` join the word before, `$` and `(` the word after. Without the prefix the words are typed as words ("dos más dos"). "Dollar sign" and "percent sign" need no prefix.
 
 **AI fallback** (`ai_fallback: true`): a wake-word phrase that matches no command goes to the AI Assistant's LLM ("computer, open paint and search for taco recipes", "computer, in notepad turn on word wrap"). The AI can only use the same actions as the built-in commands: there is no way to run shell commands. You can say a command twice in one breath ("computer skip ad, computer skip ad") and it still matches.
 

@@ -115,6 +115,13 @@ def validate_action(action: Any) -> Dict[str, Any]:
         if not isinstance(text, str) or not text:
             raise ActionError("type_text needs a non-empty 'text'")
         out["text"] = text
+        # Spoken by the user ("computer, type …"): spoken symbols become
+        # symbols and a space follows, like dictation.
+        dictated = action.get("dictated", False)
+        if not isinstance(dictated, bool):
+            raise ActionError("type_text 'dictated' must be true or false")
+        if dictated:
+            out["dictated"] = True
     elif kind == "dictation":
         state = _require_str(action, "state")
         if state not in DICTATION_STATES:

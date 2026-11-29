@@ -83,7 +83,9 @@ class TextTyper:
             self._controller = self._controller_factory()
         return self._controller
 
-    def type_text(self, text: str, *, append_space: bool = True) -> str:
+    def type_text(
+        self, text: str, *, append_space: bool = True, dedup: bool = True
+    ) -> str:
         """Type the given text. Returns the substring actually typed.
 
         Deduplicates against the recently-typed tail so repeated chunks
@@ -94,7 +96,7 @@ class TextTyper:
             return ""
         payload = text if not append_space else text + " "
         with self._lock:
-            overlap = self._find_overlap(self._typed_tail, payload)
+            overlap = self._find_overlap(self._typed_tail, payload) if dedup else 0
             to_type = payload[overlap:]
         if not to_type:
             _LOGGER.debug(
@@ -115,6 +117,43 @@ class TextTyper:
             self._last_typed = to_type
         _LOGGER.info("STT typer %s %d chars: %r", used, len(to_type), to_type)
         return to_type
+
+    def type_spoken(self, text: str, *, append_space: bool = True) -> str:
+        """Type dictated ``text``, turning spoken symbols into symbols.
+
+        "cien símbolo por ciento" types "cien%". A phrase that starts with
+        a symbol gluing to the left ("símbolo diagonal" after "ruta ")
+        first erases the space typed after the previous phrase, and one
+        that ends gluing to the right gets no trailing space.
+        """
+
+        from .symbols import apply_symbols
+
+        spoken = apply_symbols(text)
+        if not spoken.changed:
+            return self.type_text(text, append_space=append_space)
+        if spoken.glue_left:
+            self._erase_trailing_space()
+        # Symbols glue without spaces, so the dedup tail could swallow a
+        # repeated "/" — skip it for these.
+        return self.type_text(
+            spoken.text,
+            append_space=append_space and not spoken.glue_right,
+            dedup=False,
+        )
+
+    def _erase_trailing_space(self) -> None:
+        with self._lock:
+            if not self._typed_tail.endswith(" "):
+                return
+            self._typed_tail = self._typed_tail[:-1]
+            if self._last_typed.endswith(" "):
+                self._last_typed = self._last_typed[:-1]
+        from pynput.keyboard import Key  # type: ignore[import-not-found]
+
+        controller = self._get_controller()
+        controller.press(Key.backspace)
+        controller.release(Key.backspace)
 
     def forget_last(self) -> str:
         """Return the last delivered text and drop it from the dedup tail.

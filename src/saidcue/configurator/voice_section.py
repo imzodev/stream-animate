@@ -190,6 +190,13 @@ class VoiceCommandsSection(QWidget):
         group_layout = QVBoxLayout(group)
         header_row = QHBoxLayout()
         header_row.addStretch(1)
+        recent_btn = QPushButton("🕘 Recent commands")
+        recent_btn.setToolTip(
+            "See what Saidcue heard after the wake word and what it did. "
+            "Handy when a command doesn't work."
+        )
+        recent_btn.clicked.connect(self._open_recent)
+        header_row.addWidget(recent_btn)
         guide_btn = QPushButton("📖 Commands guide")
         guide_btn.setToolTip("Open a searchable guide to every command, with examples.")
         guide_btn.clicked.connect(self._open_guide)
@@ -230,6 +237,11 @@ class VoiceCommandsSection(QWidget):
 
     def _open_guide(self) -> None:
         VoiceGuideDialog(self).exec()
+
+    def _open_recent(self) -> None:
+        from .recent_commands import RecentCommandsDialog
+
+        RecentCommandsDialog(self).exec()
 
     def _on_enabled_toggled(self, *_args) -> None:
         on = self._enabled.isChecked()

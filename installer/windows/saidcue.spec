@@ -11,6 +11,8 @@ installer.
 
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_data_files
+
 ROOT = Path(SPECPATH).resolve().parents[1]  # installer/windows/ -> repo root
 
 a = Analysis(
@@ -22,7 +24,10 @@ a = Analysis(
         (str(ROOT / "assets" / "icon.png"), "assets"),
         (str(ROOT / "config" / "schema.json"), "config"),
         (str(ROOT / "config" / "shortcuts.sample.json"), "config"),
-    ],
+    ]
+    # Silero VAD model files (faster_whisper/assets/*.onnx). Without them
+    # speech detection can't load and Whisper's VAD filter fails.
+    + collect_data_files("faster_whisper"),
     hiddenimports=[
         "uiautomation",
         "pycaw",

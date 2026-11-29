@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..voice_commands import COMMANDS, WAKE_WORD_PRESETS
+from ..stt.symbols import symbol_table
 from ..voice_commands.dictation_edits import DEFAULT_EDITS
 
 _CODE = 'style="border:1px solid #888; border-radius:4px; padding:1px 6px; white-space:nowrap;"'
@@ -111,6 +112,33 @@ def build_guide_html(query: str = "") -> str:
             "contains the words is still typed. Pause before "
             "<b>press enter</b> so it is heard as its own phrase.</p>"
             f'<table cellspacing="0">{edit_rows}</table>'
+        )
+
+        parts.append(
+            "<h2>Typing in one breath</h2>"
+            "<p>Keep talking after the command, no pause needed: "
+            f"<code {_CODE}>computer, start dictation hello how are you</code> "
+            "turns dictation on and types “hello how are you”. "
+            f"<code {_CODE}>computer, type see you at five</code> (or "
+            f"<code {_CODE}>escribe …</code>) types just that sentence and "
+            "leaves dictation off.</p>"
+        )
+        symbol_rows = "".join(
+            "<tr>"
+            f'<td valign="top" style="padding:4px 10px 4px 0;">'
+            f"<code {_CODE}>{escape(symbol)}</code></td>"
+            f'<td valign="top" style="padding:4px 0;">{escape(", ".join(names))}</td>'
+            "</tr>"
+            for symbol, names in symbol_table()
+        )
+        parts.append(
+            "<h2>Symbols</h2>"
+            "<p>While dictating, say <b>símbolo</b> (or <b>signo</b>, "
+            "<b>symbol</b>) and the symbol's name, anywhere in a sentence: "
+            f"<code {_CODE}>cien símbolo por ciento</code> types “cien%”, "
+            f"<code {_CODE}>ruta símbolo diagonal usuarios</code> types "
+            "“ruta/usuarios”. Without the prefix the words stay words.</p>"
+            f'<table cellspacing="0">{symbol_rows}</table>'
         )
 
         parts.append(

@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 import PySide6
+from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path(SPECPATH).resolve().parents[1]  # installer/linux/ -> repo root
 
@@ -48,7 +49,9 @@ a = Analysis(
         (str(ROOT / "config" / "schema.json"), "config"),
         (str(ROOT / "config" / "shortcuts.sample.json"), "config"),
     ]
-    + qt_datas,
+    + qt_datas
+    # Silero VAD model files (faster_whisper/assets/*.onnx).
+    + collect_data_files("faster_whisper"),
     hiddenimports=[
         # pynput picks its backend at runtime, so PyInstaller cannot see
         # it: without these the frozen app dies on "this platform is not

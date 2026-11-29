@@ -42,12 +42,18 @@ def build_service(
         engine = engine_getter()
         return getattr(engine, "typer", None)
 
+    def require_typer():
+        t = typer()
+        if t is None:
+            raise RuntimeError("STT typer is not available")
+        return t
+
     class _LazyTyper:
         def type_text(self, text, *, append_space=False):
-            t = typer()
-            if t is None:
-                raise RuntimeError("STT typer is not available")
-            return t.type_text(text, append_space=append_space)
+            return require_typer().type_text(text, append_space=append_space)
+
+        def type_spoken(self, text, *, append_space=True):
+            return require_typer().type_spoken(text, append_space=append_space)
 
     apps = None
     if windows is not None:  # Windows: read the Start-menu app list now
@@ -88,6 +94,8 @@ def build_service(
             screenshot=runner.screenshot if config.ai_vision else None,
         )
 
+    from .history import CommandLog, default_path
+
     return VoiceCommandService(
         config,
         runner=runner,
@@ -95,4 +103,5 @@ def build_service(
         agent=agent,
         on_feedback=on_feedback,
         background=True,
+        history=CommandLog(default_path()),
     )

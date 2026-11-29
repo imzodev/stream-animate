@@ -1380,3 +1380,98 @@ def test_ask_action_needs_a_question():
     with pytest.raises(ActionError):
         validate_action({"type": "ask", "question": "  "})
     assert validate_action({"type": "ask_listen"}) == {"type": "ask_listen"}
+
+
+# ---------------------------------------------------------------------------
+# Typing in one breath: "computer, type …" / "start dictation …"
+# ---------------------------------------------------------------------------
+
+
+class FakeSpokenTyper(FakeTyper):
+    def __init__(self):
+        super().__init__()
+        self.spoken: List[tuple] = []
+
+    def type_spoken(self, text, *, append_space=True):
+        self.spoken.append((text, append_space))
+        return text
+
+
+def test_raw_tail_keeps_case_accents_and_punctuation():
+    from saidcue.voice_commands.parser import raw_tail
+
+    raw = "Computer, type Hola, ¿cómo estás?"
+    assert raw_tail(raw, "hola como estas") == "Hola, ¿cómo estás?"
+    assert raw_tail("Computer, type: see you", "see you") == "see you"
+    # "e-mail" is two normalized words: the boundary falls inside a token.
+    assert raw_tail("type e-mail", "mail") is None
+
+
+def test_type_command_types_the_text_as_heard():
+    typer = FakeSpokenTyper()
+    svc, _kb, _o, feedback, engine = _service(typer=typer)
+    assert svc.handle("Computer, type Hola, ¿cómo estás?", typing_active=False)
+    assert typer.spoken == [("Hola, ¿cómo estás?", True)]
+    assert engine.is_active is False and feedback[-1][1] == "ok"
+
+
+def test_escribe_is_the_spanish_type_command():
+    typer = FakeSpokenTyper()
+    svc, *_ = _service(typer=typer)
+    assert svc.handle("Computer, escribe nos vemos a las cinco.", typing_active=False)
+    assert typer.spoken == [("nos vemos a las cinco.", True)]
+
+
+def test_start_dictation_with_text_turns_on_and_types_it():
+    typer = FakeSpokenTyper()
+    svc, _kb, _o, _f, engine = _service(typer=typer)
+    assert svc.handle("Computer, start dictation hello there.", typing_active=False)
+    assert engine.is_active is True
+    assert typer.spoken == [("hello there.", True)]
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    ["Computer, dictation on.", "computer start dictation", "Computer dictado"],
+)
+def test_bare_dictation_on_types_nothing(spoken):
+    typer = FakeSpokenTyper()
+    svc, _kb, _o, _f, engine = _service(typer=typer)
+    assert svc.handle(spoken, typing_active=False)
+    assert engine.is_active is True and typer.spoken == []
+
+
+def test_dictation_off_phrase():
+    svc, _kb, _o, _f, engine = _service(typer=FakeSpokenTyper())
+    engine.is_active = True
+    assert svc.handle("Computer, dictation off.", typing_active=True)
+    assert engine.is_active is False
+
+
+def test_type_in_window_still_focuses_it():
+    typer = FakeSpokenTyper()
+    windows = FakeWindows([TERMINAL, NOTEPAD])
+    svc, _kb, _o, _f, engine = _service(typer=typer, windows=windows)
+    assert svc.handle("computer type in notepad", typing_active=False)
+    assert windows.focused == [30] and engine.is_active and typer.spoken == []
+
+
+def test_type_text_from_second_listen_uses_the_first_transcription():
+    # The second listen is in English and may translate the Spanish text.
+    typer = FakeSpokenTyper()
+    svc, *_ = _service(typer=typer)
+    svc.set_redecoder(lambda: "Computer, type hello how are you")
+    assert svc.handle("Computer, taip hola cómo estás", typing_active=False)
+    assert typer.spoken == [("hola cómo estás", True)]
+
+
+def test_dictated_type_text_falls_back_without_type_spoken():
+    typer = FakeTyper()
+    runner, _kb, _ = make_runner(typer=typer, engine=FakeEngine())
+    result = runner.run([{"type": "type_text", "text": "hi", "dictated": True}])
+    assert result.ok and typer.typed == ["hi"]
+
+
+def test_type_text_dictated_must_be_a_bool():
+    with pytest.raises(ActionError):
+        validate_action({"type": "type_text", "text": "hi", "dictated": "yes"})

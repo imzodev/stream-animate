@@ -174,14 +174,25 @@ class Application:
             self._attach_tab_picker()
             if self._screen_overlay is not None:
                 self._voice_service.set_screen_overlay(self._screen_overlay)
-            if self._stt_engine is not None:
-                self._stt_engine.set_command_handler(self._voice_service.handle)
+            self._wire_voice_commands()
             self._logger.info(
                 "Voice commands on: wake_word=%r commands=%d ai_fallback=%s",
                 self._voice_service.config.wake_word,
                 len(self._voice_service.config.commands),
                 self._voice_service.config.ai_fallback,
             )
+
+    def _wire_voice_commands(self) -> None:
+        """Connect the speech engine to the voice-command service."""
+
+        engine, service = self._stt_engine, self._voice_service
+        if engine is None or service is None:
+            return
+        engine.set_command_handler(service.handle)
+        # Prime Whisper with the command words when only commands are
+        # expected, and let the service ask for a second listen.
+        engine.set_hint_provider(service.whisper_hint)
+        service.set_redecoder(engine.redecode)
 
     def _attach_tab_picker(self) -> None:
         """Wire the tab picker to the voice service.
@@ -314,6 +325,7 @@ class Application:
                     self._voice_service.handle if self._voice_service else None
                 ),
             )
+            self._wire_voice_commands()
         else:
             self._stt_engine = None
         # Rebuild the matcher to honor the new cooldown value.
