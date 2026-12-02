@@ -27,7 +27,10 @@ a = Analysis(
     ]
     # Silero VAD model files (faster_whisper/assets/*.onnx). Without them
     # speech detection can't load and Whisper's VAD filter fails.
-    + collect_data_files("faster_whisper"),
+    + collect_data_files("faster_whisper")
+    # Voice assistant TTS: kokoro-onnx config, espeak-ng (DLL + language data).
+    + collect_data_files("kokoro_onnx")
+    + collect_data_files("espeakng_loader"),
     hiddenimports=[
         "uiautomation",
         "pycaw",

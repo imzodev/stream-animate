@@ -51,7 +51,10 @@ a = Analysis(
     ]
     + qt_datas
     # Silero VAD model files (faster_whisper/assets/*.onnx).
-    + collect_data_files("faster_whisper"),
+    + collect_data_files("faster_whisper")
+    # Voice assistant TTS: kokoro-onnx config, espeak-ng (DLL + language data).
+    + collect_data_files("kokoro_onnx")
+    + collect_data_files("espeakng_loader"),
     hiddenimports=[
         # pynput picks its backend at runtime, so PyInstaller cannot see
         # it: without these the frozen app dies on "this platform is not
