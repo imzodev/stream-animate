@@ -23,94 +23,24 @@ The client is intentionally minimal:
 """
 
 from __future__ import annotations
-
 import json
 import logging
 import re
-import uuid
-from dataclasses import dataclass
-from urllib.parse import urlparse
 from typing import Iterator, List, Optional
 
 import httpx
 
+from . import _transport
+from ._transport import APP_VERSION as _APP_VERSION  # noqa: F401 - re-export
+from ._transport import MAX_ERROR_BODY as _MAX_ERROR_BODY  # noqa: F401
+from ._transport import LLMError
+from ._transport import redact_body as _redact_body
+from ._transport import validate_base_url as _validate_base_url
 from .config import LLMConfig
 from .providers import AdapterFactory, StreamChunk
 from .thinking import ThinkingExtractor
 
 _LOGGER = logging.getLogger(__name__)
-
-
-# Maximum bytes of an HTTP response body we'll log on error. Anything
-# larger is truncated to keep logs readable.
-_MAX_ERROR_BODY = 512
-
-_APP_VERSION = "1.0"
-
-
-@dataclass
-class LLMError(Exception):
-    """Raised when the LLM request fails.
-
-    Attributes:
-        status: HTTP status code, or ``None`` for transport-level errors.
-        body: A short, redacted error body. Never includes the API key.
-    """
-
-    message: str
-    status: Optional[int] = None
-    body: str = ""
-
-    def __str__(self) -> str:
-        if self.status is not None:
-            return f"{self.message} (status={self.status}): {self.body}"
-        return f"{self.message}: {self.body}"
-
-
-def _validate_base_url(base_url: str) -> None:
-    """Ensure the base URL points at a ``/v1`` chat-completions endpoint."""
-
-    if not base_url or not base_url.startswith(("http://", "https://")):
-        raise LLMError(
-            "config",
-            body=f"base_url must be http(s); got {base_url!r}",
-        )
-    # Accept both "https://api.x.com/v1" and "https://api.x.com/v1/" and
-    # ".../v1/chat/completions" forms.
-    if "/v1" not in base_url:
-        raise LLMError(
-            "config",
-            body=(
-                f"base_url must include '/v1' (got {base_url!r}). "
-                "Most OpenAI-compatible endpoints expose the chat "
-                "completions API at /v1/chat/completions."
-            ),
-        )
-
-
-def _redact_body(body: str) -> str:
-    """Strip any ``api_key=...`` or ``sk-...`` patterns from a log body."""
-
-    if not body:
-        return ""
-    redacted = body
-    for token in (
-        "sk-",
-        "sk_",
-        "Bearer ",
-    ):
-        if token in redacted:
-            # Drop everything from the token to the next whitespace or
-            # end-of-string. Best-effort redaction.
-            head, sep, tail = redacted.partition(token)
-            cut = tail.find(" ")
-            if cut == -1:
-                redacted = head + sep + "[REDACTED]"
-            else:
-                redacted = head + sep + "[REDACTED]" + tail[cut:]
-    if len(redacted) > _MAX_ERROR_BODY:
-        redacted = redacted[:_MAX_ERROR_BODY] + "...[truncated]"
-    return redacted
 
 
 class FactCheckerClient:
@@ -158,15 +88,9 @@ class FactCheckerClient:
     # ------------------------------------------------------------------
 
     def _apply_reasoning_effort(self, payload: dict) -> None:
-        """Add ``reasoning_effort`` to a request when the user chose one.
+        """Add ``reasoning_effort`` when the user chose one."""
 
-        ``"default"`` leaves the payload untouched so models that do not
-        know the field are never sent it unless the user opts in.
-        """
-
-        effort = (self._config.reasoning_effort or "default").strip().lower()
-        if effort and effort != "default":
-            payload["reasoning_effort"] = effort
+        _transport.apply_reasoning_effort(self._config, payload)
 
     def stream(self, user_text: str) -> Iterator[StreamChunk]:
         """Yield normalized streaming chunks from the LLM endpoint.
@@ -389,30 +313,16 @@ class FactCheckerClient:
     def _provider_headers(self) -> dict:
         """Extra headers some providers require.
 
-        Every request this app sends is a single question with no
-        follow-up, so each one is its own conversation. OpenCode Go
-        rejects requests without a per-conversation ``x-opencode-session``
-        ID ("MissingSessionID") and asks clients to identify themselves
-        with their own user agent.
+        Every request this client sends is a single question with no
+        follow-up, so each one is its own conversation.
         """
 
-        headers = {"User-Agent": f"saidcue/{_APP_VERSION}"}
-        host = urlparse(self._config.base_url).hostname or ""
-        if host == "opencode.ai" or host.endswith(".opencode.ai"):
-            headers["x-opencode-session"] = uuid.uuid4().hex
-        return headers
+        return _transport.provider_headers(self._config)
 
     def _chat_completions_url(self) -> str:
-        """Return the full chat-completions URL.
+        """Return the full chat-completions URL."""
 
-        If ``base_url`` already ends in ``/chat/completions`` (some
-        providers hard-code the full path in their docs), use it as
-        is. Otherwise append ``/chat/completions`` to the base.
-        """
-        base = self._config.base_url.rstrip("/")
-        if base.endswith("/chat/completions"):
-            return base
-        return base + "/chat/completions"
+        return _transport.chat_completions_url(self._config)
 
 
 def _user_content(text: str, images: Optional[List[str]]):

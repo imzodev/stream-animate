@@ -49,3 +49,24 @@ def _no_real_desktop_input(monkeypatch):
 
     yield
     assert not attempts, f"test used the real desktop: {attempts}"
+
+
+@pytest.fixture(autouse=True)
+def _flush_qt_events():
+    """Handle each Qt test's leftover events before the next test starts.
+
+    Tests create widgets, timers and queued signals without running an
+    event loop. Left alone, those events pile up across tests until a later
+    test's ``show()`` or ``processEvents()`` delivers them all at once and
+    one reaches an object that is gone (an access violation that depends on
+    test order and allocation timing). pytest-qt does the same flush.
+    """
+
+    yield
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is not None:
+        app.processEvents()
