@@ -96,6 +96,10 @@ def build_service(
 
     from .history import CommandLog, default_path
 
+    conversation_factory = None
+    if llm_config is not None and llm_config.api_key():
+        conversation_factory = _conversation_factory(llm_config, engine_getter)
+
     return VoiceCommandService(
         config,
         runner=runner,
@@ -104,4 +108,60 @@ def build_service(
         on_feedback=on_feedback,
         background=True,
         history=CommandLog(default_path()),
+        conversation_factory=conversation_factory,
     )
+
+
+def _conversation_factory(llm_config, engine_getter):
+    """Build conversation sessions that share one local voice.
+
+    The voice model loads (and, the first time, downloads) on a background
+    thread as soon as a conversation starts, so it's ready by the time the
+    first reply arrives.
+    """
+
+    import threading
+
+    shared = {}
+    lock = threading.Lock()
+
+    def speaker():
+        from ..tts import KokoroEngine, Speaker
+
+        with lock:
+            if "speaker" not in shared:
+                shared["engine"] = KokoroEngine()
+                shared["speaker"] = Speaker(shared["engine"])
+            return shared["engine"], shared["speaker"]
+
+    def factory(*, on_state, on_end):
+        from ..llm.chat import ChatClient
+        from ..tts import kokoro
+        from .conversation import ConversationOptions, ConversationSession
+
+        engine, voice = speaker()
+        if not kokoro.is_downloaded():
+            on_state("info", "Downloading the assistant's voice (~120 MB)…")
+
+        def warm_up():
+            try:
+                engine.load()
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                on_state("error", f"Voice unavailable: {exc}")
+
+        threading.Thread(target=warm_up, name="tts-load", daemon=True).start()
+
+        stt = getattr(engine_getter(), "config", None)
+        stt_language = (getattr(stt, "language", None) or "es").split("-")[0]
+        options = ConversationOptions(
+            fallback_language=stt_language if stt_language in ("es", "en") else "es"
+        )
+        return ConversationSession(
+            ChatClient(llm_config),
+            voice,
+            options=options,
+            on_state=on_state,
+            on_end=on_end,
+        )
+
+    return factory

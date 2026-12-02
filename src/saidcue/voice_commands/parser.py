@@ -381,12 +381,11 @@ def command_actions(command: Any, slots: Dict[str, str]) -> List[Any]:
     out = []
     for action in command.actions:
         filled = fill_slots(action, slots)
-        if (
-            isinstance(filled, dict)
-            and filled.get("type") == "type_text"
-            and _SLOT.fullmatch(str(filled.get("text", "")))
-        ):
-            continue
+        if isinstance(filled, dict) and _SLOT.fullmatch(str(filled.get("text", ""))):
+            if filled.get("type") == "type_text":
+                continue
+            # Other actions just go without the text ("let's talk").
+            filled = {k: v for k, v in filled.items() if k != "text"}
         out.append(filled)
     return out
 

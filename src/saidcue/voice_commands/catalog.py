@@ -367,6 +367,16 @@ COMMANDS: Tuple[CatalogCommand, ...] = (
           "turn on the sound", "turn the sound on"],
          {"type": "volume", "mute": False}),
     # -- AI assistant ---------------------------------------------------------
+    # A spoken conversation: no wake word until "thanks" / "gracias".
+    _cmd("start_conversation", "AI assistant",
+         "Talk with the assistant out loud (say “thanks” or “gracias” to finish)",
+         ["let's talk", "lets talk", "talk to me", "conversation mode", "start conversation",
+          "hablemos", "platiquemos", "vamos a hablar", "modo conversacion",
+          "let's talk {text}", "lets talk {text}", "hablemos {text}", "platiquemos {text}"],
+         {"type": "conversation", "state": "on", "text": "{text}"}),
+    _cmd("stop_conversation", "AI assistant", "End the spoken conversation",
+         ["stop conversation", "end conversation", "terminar conversacion"],
+         {"type": "conversation", "state": "off"}),
     _cmd("ask_listen", "AI assistant", "Start listening for a question to the AI assistant",
          ["ask a question", "i have a question", "question", "ask the assistant", "ask the ai",
           "ask assistant", "ask ai", "ask", "assistant",

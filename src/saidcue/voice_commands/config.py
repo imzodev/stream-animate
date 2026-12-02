@@ -48,10 +48,12 @@ ACTION_TYPES = (
     "click_element",
     "click_point",
     "look",
+    "conversation",
 )
 MEDIA_KEYS = ("play_pause", "next", "previous", "volume_up", "volume_down", "mute")
 TAB_APPS = ("terminal", "browser", "any")
 DICTATION_STATES = ("on", "off", "toggle")
+CONVERSATION_STATES = ("on", "off")
 SCROLL_DIRECTIONS = ("up", "down", "top", "bottom")
 SCROLL_AMOUNTS = ("small", "page", "large")
 MAX_WAIT_MS = 5000
@@ -167,6 +169,21 @@ def validate_action(action: Any) -> Dict[str, Any]:
         out["question"] = _require_str(action, "question")
     elif kind == "ask_listen":
         pass  # start listening for a spoken question; takes no arguments
+    elif kind == "conversation":
+        # Talk with the voice assistant; "text" is a first question said
+        # in the same breath ("let's talk what time is it").
+        state = action.get("state", "on")
+        if state not in CONVERSATION_STATES:
+            raise ActionError(
+                f"conversation 'state' must be one of {CONVERSATION_STATES}"
+            )
+        out["state"] = state
+        text = action.get("text")
+        if text is not None:
+            if not isinstance(text, str):
+                raise ActionError("conversation 'text' must be a string")
+            if text.strip():
+                out["text"] = text.strip()
     elif kind == "press":
         # A spoken key ("escape", "control shift t", "backspace 3 times")
         # or, when it isn't one, the label of something to click.

@@ -63,7 +63,7 @@ RISKY_WORDS = (
 )  # fmt: skip
 
 # Actions that open something waiting for the user: never for the AI.
-_INTERACTIVE = ("labels", "grid", "list_windows", "ask_listen")
+_INTERACTIVE = ("labels", "grid", "list_windows", "ask_listen", "conversation")
 
 
 @dataclass

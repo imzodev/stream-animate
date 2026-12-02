@@ -20,6 +20,7 @@ from .actions import ActionRunner
 from .agent_run import AgentMode
 from .ai_agent import AIAgent, PlanRejected
 from .config import VoiceCommandsConfig
+from .conversation import ConversationMode, ConversationSession
 from .dictation_edits import apply_edit, build_lookup, match_edit
 from .hints import command_hint
 from .history import CommandLog
@@ -65,6 +66,7 @@ class VoiceCommandService:
         background: bool = False,
         sleep: Callable[[float], None] = time.sleep,
         history: Optional[CommandLog] = None,
+        conversation_factory: Optional[Callable[..., ConversationSession]] = None,
     ) -> None:
         # ``background``: multi-step AI requests run on a worker thread so
         # speech keeps flowing ("stop", "yes"). Off in tests: they run inline.
@@ -84,6 +86,10 @@ class VoiceCommandService:
         self._runner.set_choice_handler(self._on_choice)
         self._runner.set_labels_handler(self._on_labels)
         self._runner.set_grid_handler(self._on_grid)
+        self._runner.set_conversation_handler(self._on_conversation)
+        # Builds a ConversationSession(on_state=..., on_end=...); None when
+        # no LLM is configured.
+        self._conversation_factory = conversation_factory
         self._overlay: Any = None
         self._history = history
         # Re-transcribes the utterance being handled (in English, with the
@@ -122,6 +128,8 @@ class VoiceCommandService:
 
         if not self._config.enabled or not commands_only:
             return None
+        if isinstance(self._modes.get(), ConversationMode):
+            return None  # free speech: command words would only bias it
         return command_hint(self._config.wake_word)
 
     def set_picker(self, picker: Any) -> None:
@@ -148,6 +156,11 @@ class VoiceCommandService:
                 return True
 
         rest = split_wake_word(text, [self._config.wake_word])
+        if rest is None and isinstance(self._modes.get(), ConversationMode):
+            # In a conversation everything said goes to the assistant
+            # (and is never typed).
+            self._answer_mode(text)
+            return True
         if rest is None and self._config.overlay_without_wake_word:
             # While a picker / labels / the grid is open, its answers
             # ("two", "click 14") need no wake word. Anything else is
@@ -178,8 +191,11 @@ class VoiceCommandService:
 
         # An open mode wins over the command table: while the picker is
         # open, "computer, two" means "the second candidate", not "the
-        # second tab of the focused window".
-        if self._answer_mode(rest):
+        # second tab of the focused window". A conversation is the
+        # exception: a wake-word command ends it and runs.
+        if not isinstance(self._modes.get(), ConversationMode) and self._answer_mode(
+            rest
+        ):
             return True
         # Not an answer — the user wants something else. Close whatever
         # is open and carry on with the normal command table.
@@ -434,6 +450,49 @@ class VoiceCommandService:
         self.open_mode(
             ListMode(candidates, resolve, self._picker, noun=noun, query=query)
         )
+
+    # -- conversation -------------------------------------------------------------
+
+    def _on_conversation(self, state: str, text: Optional[str]):
+        from .actions import ActionResult
+
+        if state == "off":
+            if isinstance(self._modes.get(), ConversationMode):
+                self.close_mode()
+            return ActionResult(True, "Conversation ended")
+        if self._conversation_factory is None:
+            return ActionResult(
+                False,
+                "Talking needs an AI model: set one up in the AI Assistant tab",
+            )
+        holder: dict = {}
+
+        def on_end() -> None:
+            mode = holder.get("mode")
+            if mode is not None:
+                mode.finished = True
+                self._modes.clear_if(mode)
+
+        try:
+            session = self._conversation_factory(
+                on_state=self._conversation_state, on_end=on_end
+            )
+        except Exception as exc:  # noqa: BLE001 - LLM/voice setup errors
+            _LOGGER.exception("Could not start the conversation")
+            return ActionResult(False, f"Can't start the conversation: {exc}")
+        mode = ConversationMode(session)
+        holder["mode"] = mode
+        self.open_mode(mode)
+        session.start(text, background=self._background)
+        if not self._background:
+            session.run_pending()
+        return ActionResult(True, "Conversation: I'm listening")
+
+    def _conversation_state(self, state: str, text: str) -> None:
+        if not text:
+            return
+        kind = {"thinking": BUSY, "error": ERROR}.get(state, INFO)
+        self._feedback(text, kind)
 
     def stop_agent(self) -> None:
         """Stop a running AI request (the stop hotkey). Any thread."""

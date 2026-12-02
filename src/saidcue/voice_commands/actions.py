@@ -106,6 +106,7 @@ class ActionRunner:
         self._on_choice: Callable[..., None] = lambda *_a: None
         self._on_labels: Optional[Callable[..., None]] = None
         self._on_grid: Optional[Callable[..., None]] = None
+        self._on_conversation: Optional[Callable[..., Any]] = None
         # What the AI was shown this round: elements (click_element ids)
         # and the screenshot (click_point coordinates).
         self._ai_targets: tuple = (None, [])
@@ -126,6 +127,11 @@ class ActionRunner:
         """Called with a physical ``(left, top, width, height)`` to show the grid."""
 
         self._on_grid = handler
+
+    def set_conversation_handler(self, handler: Optional[Callable[..., Any]]) -> None:
+        """Called with ``(state, text)``; returns an :class:`ActionResult`."""
+
+        self._on_conversation = handler
 
     def set_ambiguous_handler(self, handler: Callable[[List[Any], str], None]) -> None:
         """Called with the candidates when a query matches several tabs."""
@@ -523,6 +529,11 @@ class ActionRunner:
         if not assistant.start_listening():
             return ActionResult(False, "The assistant is already listening or busy")
         return ActionResult(True, "Listening for your question…")
+
+    def _do_conversation(self, a) -> ActionResult:
+        if self._on_conversation is None:
+            return ActionResult(False, "The voice assistant isn't available")
+        return self._on_conversation(a["state"], a.get("text"))
 
     def _do_wait(self, a) -> ActionResult:
         self._sleep(a["ms"] / 1000.0)
