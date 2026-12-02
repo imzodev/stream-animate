@@ -24,6 +24,9 @@ a = Analysis(
         (str(ROOT / "assets" / "icon.png"), "assets"),
         (str(ROOT / "config" / "schema.json"), "config"),
         (str(ROOT / "config" / "shortcuts.sample.json"), "config"),
+        # GPL v3 notices for the bundled speech components (espeak-ng, phonemizer).
+        (str(ROOT / "licenses"), "licenses"),
+        (str(ROOT / "LICENSE"), "."),
     ]
     # Silero VAD model files (faster_whisper/assets/*.onnx). Without them
     # speech detection can't load and Whisper's VAD filter fails.
